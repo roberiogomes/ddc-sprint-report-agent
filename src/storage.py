@@ -123,7 +123,7 @@ class VercelBlobStorage(SnapshotStorage):
                 access=access_mode,
                 content_type="application/json",
                 add_random_suffix=False,
-                overwrite=True,
+                allow_overwrite=True,
                 token=self.token,
             )
 
