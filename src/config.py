@@ -111,7 +111,17 @@ def get_settings() -> Settings:
     )
     slack_webhook_url = os.getenv("SLACK_WEBHOOK_URL", "").strip()
     webhook_secret = os.getenv("WEBHOOK_SECRET", "").strip()
-    blob_read_write_token = os.getenv("BLOB_READ_WRITE_TOKEN", "").strip()
+    blob_read_write_token = (
+        os.getenv("BLOB_READ_WRITE_TOKEN")
+        or os.getenv(f"{jira_project_key}_READ_WRITE_TOKEN")
+        or os.getenv("DDC_READ_WRITE_TOKEN")
+        or ""
+    ).strip()
+    if not blob_read_write_token:
+        for env_key, env_val in os.environ.items():
+            if env_key.endswith("_READ_WRITE_TOKEN") and env_val.strip():
+                blob_read_write_token = env_val.strip()
+                break
     local_snapshot_dir = (
         os.getenv("LOCAL_SNAPSHOT_DIR", "/tmp/ddc_sprint_snapshots").strip()
         or "/tmp/ddc_sprint_snapshots"
