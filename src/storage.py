@@ -89,20 +89,50 @@ class LocalFileStorage(SnapshotStorage):
 
 
 class VercelBlobStorage(SnapshotStorage):
-    """Storage de snapshots via API REST do Vercel Blob."""
+    """Storage de snapshots via API REST do Vercel Blob (suporta stores Private e Public)."""
+
+    API_VERSION = "12"
 
     def __init__(
         self,
         token: str,
+        access: str = "private",
         timeout: int = 20,
         session: requests.Session | None = None,
     ) -> None:
         if not token:
             raise StorageError("BLOB_READ_WRITE_TOKEN não configurado.")
         self.token = token
+        self.access = (access or "private").strip().lower()
         self.timeout = timeout
         self.session = session or requests.Session()
-        self.session.headers.update({"Authorization": f"Bearer {self.token}"})
+        self.session.headers.update(
+            {
+                "Authorization": f"Bearer {self.token}",
+                "x-api-version": self.API_VERSION,
+            }
+        )
+
+    def _put_blob(
+        self,
+        url: str,
+        payload_bytes: bytes,
+        access_mode: str,
+    ) -> requests.Response:
+        headers = {
+            "x-api-version": self.API_VERSION,
+            "x-access": access_mode,
+            "x-content-type": "application/json",
+            "x-add-random-suffix": "0",
+            "x-allow-overwrite": "1",
+            "content-type": "application/json",
+        }
+        return self.session.put(
+            url,
+            data=payload_bytes,
+            headers=headers,
+            timeout=self.timeout,
+        )
 
     def save_snapshot(
         self,
@@ -114,20 +144,18 @@ class VercelBlobStorage(SnapshotStorage):
         url = f"{VERCEL_BLOB_API_BASE}/{pathname}"
         payload_bytes = json.dumps(snapshot_data, ensure_ascii=False).encode("utf-8")
 
-        headers = {
-            "x-content-type": "application/json",
-            "x-add-random-suffix": "0",
-            "x-allow-overwrite": "1",
-            "content-type": "application/json",
-        }
         try:
-            response = self.session.put(
-                url,
-                data=payload_bytes,
-                headers=headers,
-                timeout=self.timeout,
-            )
-            response.raise_for_status()
+            response = self._put_blob(url, payload_bytes, self.access)
+            if response.status_code == 400 and "public" in response.text.lower() and self.access == "private":
+                response = self._put_blob(url, payload_bytes, "public")
+            elif response.status_code == 400 and "private" in response.text.lower() and self.access == "public":
+                response = self._put_blob(url, payload_bytes, "private")
+
+            if not response.ok:
+                raise StorageError(
+                    f"Falha ao gravar snapshot '{pathname}' no Vercel Blob "
+                    f"(HTTP {response.status_code}): {response.text[:300]}"
+                )
         except requests.RequestException as exc:
             raise StorageError(
                 f"Falha ao gravar snapshot '{pathname}' no Vercel Blob: {exc}"
@@ -150,7 +178,11 @@ class VercelBlobStorage(SnapshotStorage):
                 params={"prefix": pathname, "limit": 10},
                 timeout=self.timeout,
             )
-            list_resp.raise_for_status()
+            if not list_resp.ok:
+                raise StorageError(
+                    f"Falha ao listar snapshots no Vercel Blob para '{pathname}' "
+                    f"(HTTP {list_resp.status_code}): {list_resp.text[:300]}"
+                )
         except requests.RequestException as exc:
             raise StorageError(
                 f"Falha ao listar snapshots no Vercel Blob para '{pathname}': {exc}"
@@ -170,7 +202,11 @@ class VercelBlobStorage(SnapshotStorage):
 
         try:
             file_resp = self.session.get(str(download_url), timeout=self.timeout)
-            file_resp.raise_for_status()
+            if not file_resp.ok:
+                raise StorageError(
+                    f"Falha ao baixar snapshot '{pathname}' "
+                    f"(HTTP {file_resp.status_code}): {file_resp.text[:300]}"
+                )
             return file_resp.json()
         except (requests.RequestException, ValueError) as exc:
             raise StorageError(
