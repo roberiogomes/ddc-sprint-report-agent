@@ -6,8 +6,36 @@ from dataclasses import dataclass
 from typing import Any
 
 
+CANCELLED_STATUS_NAMES = {
+    "cancelled",
+    "canceled",
+    "aborted",
+    "won't do",
+    "wont do",
+    "discarded",
+    "rejected",
+    "cancelado",
+    "cancelada",
+    "abortado",
+    "abortada",
+}
+
+
+def is_issue_cancelled(issue: dict[str, Any]) -> bool:
+    """Retorna True se o status da issue indicar cancelamento/aborte explícito."""
+    status_name = str(issue.get("status") or "").strip().lower()
+    if not status_name:
+        status_name = str(
+            ((issue.get("fields") or {}).get("status") or {}).get("name") or ""
+        ).strip().lower()
+    return status_name in CANCELLED_STATUS_NAMES
+
+
 def is_issue_done(issue: dict[str, Any]) -> bool:
-    """Retorna True se o statusCategory final da issue for Done."""
+    """Retorna True se o statusCategory final da issue for Done e não estiver cancelada."""
+    if is_issue_cancelled(issue):
+        return False
+
     category_key = str(issue.get("status_category_key") or "").strip().lower()
     if category_key:
         return category_key == "done"
@@ -114,8 +142,13 @@ def compute_scope_diff(
       `added` e `removed` ficam vazios com `baseline_available=False`, mantendo o
       cálculo exato de `completed` e `carried_over` a partir do estado final.
     """
+    cancelled_in_final = [issue for issue in final_issues if is_issue_cancelled(issue)]
     completed = [issue for issue in final_issues if is_issue_done(issue)]
-    carried_over = [issue for issue in final_issues if not is_issue_done(issue)]
+    carried_over = [
+        issue
+        for issue in final_issues
+        if not is_issue_done(issue) and not is_issue_cancelled(issue)
+    ]
 
     final_sp = _sum_story_points(final_issues)
 
@@ -126,7 +159,7 @@ def compute_scope_diff(
             final_count=len(final_issues),
             completed=completed,
             added=[],
-            removed=[],
+            removed=cancelled_in_final,
             carried_over=carried_over,
             planned_story_points=None,
             final_story_points=final_sp,
@@ -148,10 +181,16 @@ def compute_scope_diff(
         for key, issue in final_by_key.items()
         if key not in start_by_key
     ]
-    removed = [
+    removed_from_sprint = [
         issue
         for key, issue in start_by_key.items()
         if key not in final_by_key
+    ]
+    removed_keys = {str(i.get("key")) for i in removed_from_sprint if i.get("key")}
+    removed = removed_from_sprint + [
+        issue
+        for issue in cancelled_in_final
+        if str(issue.get("key")) not in removed_keys
     ]
 
     return ScopeDiffResult(

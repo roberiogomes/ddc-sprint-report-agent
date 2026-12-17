@@ -237,6 +237,9 @@ class ReportGenerator:
             "Generate the Sprint Planning Report in strict English following the exact "
             "template in your system instructions. Use the pre-formatted Dates string "
             f"'{formatted_dates}' and cite ONLY Jira keys present in the JSON below.\n"
+            "CRITICAL RULES: (1) Write strictly in future/planned tense (e.g., 'will deliver', "
+            "'aims to build'), never past tense. (2) Replace all bracketed placeholders `[...]` "
+            "with real prose — keep square brackets ONLY around `### [Domain Name]` headings.\n"
             "Leverage all rich Jira fields provided: use `issuelinks` (blocks/blocked by/dependencies), "
             "`priority`, `story_points`, `sprints` history (multi-sprint carry-overs), `comments`, "
             "and `changelog` to identify concrete Major Risks and Recommendations; use `parent`, "
@@ -267,9 +270,27 @@ class ReportGenerator:
         )
 
         raw_diff = enriched_scope_diff or scope_diff.to_prompt_dict()
+        raw_metrics = raw_diff.get("metrics") or {}
+        sp_metrics = raw_metrics.get("story_points") or {}
+        explicit_metrics = {
+            "baseline_available": raw_metrics.get("baseline_available"),
+            "total_planned_issues": raw_metrics.get("total_planned"),
+            "total_final_issues": raw_metrics.get("total_final"),
+            "delivered_issues": raw_metrics.get("delivered"),
+            "added_issues": raw_metrics.get("added"),
+            "removed_or_cancelled_issues": raw_metrics.get("removed"),
+            "carried_over_issues": raw_metrics.get("carried_over"),
+            "completion_rate_pct": raw_metrics.get("completion_rate_pct"),
+            "planned_story_points": sp_metrics.get("planned"),
+            "final_story_points": sp_metrics.get("final"),
+            "delivered_story_points": sp_metrics.get("delivered"),
+            "added_story_points": sp_metrics.get("added"),
+            "removed_or_cancelled_story_points": sp_metrics.get("removed"),
+            "carried_over_story_points": sp_metrics.get("carried_over"),
+        }
         diff_payload = {
             "baseline_available": raw_diff.get("baseline_available"),
-            "metrics": raw_diff.get("metrics"),
+            "metrics": explicit_metrics,
             "added": [
                 compact_issue_for_prompt(i, max_comments=5, max_changelog=10)
                 for i in (raw_diff.get("added") or [])
@@ -314,12 +335,17 @@ class ReportGenerator:
         user_prompt = (
             "Generate the Sprint Review Report in strict English following the exact "
             "Markdown template in your system instructions. Use the pre-formatted Dates "
-            f"string '{formatted_dates}'. Rely on the deterministic `scope_diff` object "
-            "for Added, Removed, and Carried Over items, and use `comments`, `changelog` "
-            "transitions (status, Sprint, assignee, Flagged), `issuelinks` (blocks/blocked by), "
-            "`story_points`, `sprints` history, `fix_versions`, and `resolutiondate` to "
-            "accurately explain achievements, blockers, and scope-change reasons. "
-            "Cite ONLY Jira keys present in the JSON below.\n"
+            f"string '{formatted_dates}'.\n"
+            "CRITICAL RULES: (1) Under `Goal Met`, cite `delivered_issues`/`total_final_issues` "
+            "and `delivered_story_points`/`final_story_points` separately — never confuse issues "
+            "with story points. (2) Under `Key Achievements`, include 3 to 4 categories covering "
+            "Software Engineering, Data Science/Engineering, UX/UI Design, and QA whenever present. "
+            "(3) Replace every placeholder like `[Focus 1]` or `[Focus 2]` with real technical titles.\n"
+            "Rely on the deterministic `scope_diff` object for Added, Removed, and Carried Over "
+            "items, and use `comments`, `changelog` transitions (status, Sprint, assignee, Flagged), "
+            "`issuelinks` (blocks/blocked by), `story_points`, `sprints` history, `fix_versions`, "
+            "and `resolutiondate` to accurately explain achievements, blockers, and scope-change "
+            "reasons. Cite ONLY Jira keys present in the JSON below.\n"
             f"{degraded_note}\n\n"
             f"```json\n{json.dumps(prompt_data, ensure_ascii=False, separators=(',', ':'))}\n```"
         )

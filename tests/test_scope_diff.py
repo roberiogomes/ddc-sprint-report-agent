@@ -101,3 +101,19 @@ def test_is_issue_done_supports_nested_jira_payload() -> None:
 
     assert is_issue_done(nested_done) is True
     assert is_issue_done(nested_open) is False
+
+
+def test_cancelled_or_aborted_issues_are_classified_as_removed() -> None:
+    start_issues = [
+        {**_make_issue("DDC-2080", "Filter test", "done", "Done", story_points=2), "status": "Aborted"},
+        {**_make_issue("DDC-2081", "Valid test", "done", "Done", story_points=3), "status": "Done"},
+    ]
+    result = compute_scope_diff(start_issues, start_issues)
+
+    assert [i["key"] for i in result.completed] == ["DDC-2081"]
+    assert [i["key"] for i in result.removed] == ["DDC-2080"]
+    assert result.carried_over == []
+    assert result.metrics["delivered"] == 1
+    assert result.metrics["removed"] == 1
+    assert result.metrics["story_points"]["delivered"] == 3.0
+    assert result.metrics["story_points"]["removed"] == 2.0
