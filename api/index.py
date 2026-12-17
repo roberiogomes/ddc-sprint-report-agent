@@ -52,7 +52,7 @@ class handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         path = self._normalized_path()
-        if path in {"/", "/api/health"}:
+        if path in {"/", "/health", "/api/health"}:
             self._send_json(200, build_health_payload())
             return
         self._send_json(404, {"error": f"Rota não encontrada: {path}"})
