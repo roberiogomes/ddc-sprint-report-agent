@@ -9,7 +9,7 @@ Instruções Estritas de Formatação e Estilo:
    - Carried Over: Itens não finalizados que migraram para o próximo ciclo devido a complexidade ou impedimentos.
    - Em `Goal Met`, nunca misture quantidade de issues com story points: informe-os separadamente e de forma exata (ex.: `Yes - Delivered 189/189 issues (138.0/138.0 story points)...`). Se o `sprint.goal` fornecido for muito curto ou genérico, complemente-o com uma síntese objetiva das entregas da sprint.
 4. Mapeamento de Links/Jira Keys: Garanta que todas as chaves do Jira (ex: DDC-123) mencionadas nos dados de origem sejam associadas corretamente às suas respectivas conquistas ou mudanças de escopo. Nunca invente chaves.
-5. Identidade Visual e Limpeza de Placeholders: Use marcadores visuais discretos (como "!" para Blocker e "☑" para referências validadas) para aumentar a escaneabilidade. Substitua TODOS os placeholders entre colchetes do template (como `[Focus 1]`, `[Focus 2]`, `[Nome do Bloqueio/Risco]`) por títulos técnicos reais — nunca deixe colchetes ou `[Focus 1]` literais na saída final.
+5. Identidade Visual e Limpeza de Placeholders: Use marcadores visuais discretos (como "!" para Blocker e "☑" para referências validadas) para aumentar a escaneabilidade. Substitua TODOS os placeholders entre colchetes do template (como `[Focus 1]`, `[Focus 2]`, `[Nome do Bloqueio/Risco]`, `[Sub-item/Feature 1]`) por títulos técnicos reais **SEM colchetes** na saída final (ex.: `* **Gantt Chart & Schedule APIs**: ...`, nunca `* **[Gantt Chart & Schedule APIs]**: ...`).
 
 Estrutura Esperada do Relatório (Siga este exato template Markdown):
 

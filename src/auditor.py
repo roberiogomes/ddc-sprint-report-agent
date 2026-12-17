@@ -112,6 +112,38 @@ def extract_issue_keys(text: str, project_key: str = "DDC") -> list[str]:
     return sorted(matches, key=lambda k: int(k.split("-", 1)[1]))
 
 
+def collect_valid_keys(
+    issues: Iterable[dict[str, Any]],
+    project_key: str = "DDC",
+) -> set[str]:
+    """Coleta todas as chaves reais presentes no dataset do Jira (key, parent, issuelinks, description e comments)."""
+    valid: set[str] = set()
+    for issue in issues:
+        if not isinstance(issue, dict):
+            continue
+        key = str(issue.get("key") or "").strip().upper()
+        if key:
+            valid.add(key)
+
+        parent = issue.get("parent")
+        if isinstance(parent, dict) and parent.get("key"):
+            valid.add(str(parent["key"]).strip().upper())
+
+        for link in issue.get("issuelinks") or []:
+            if isinstance(link, dict) and link.get("linked_key"):
+                valid.add(str(link["linked_key"]).strip().upper())
+
+        desc = issue.get("description")
+        if isinstance(desc, str) and desc:
+            valid.update(extract_issue_keys(desc, project_key=project_key))
+
+        for comment in (issue.get("comments") or []) + (issue.get("recent_comments") or []):
+            if isinstance(comment, dict) and comment.get("body"):
+                valid.update(extract_issue_keys(str(comment["body"]), project_key=project_key))
+
+    return valid
+
+
 def validate_report_keys(
     report_text: str,
     valid_keys: Iterable[str],

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from src.auditor import (
     audit_planning_issues,
+    collect_valid_keys,
     extract_issue_keys,
     validate_report_keys,
 )
@@ -109,3 +110,17 @@ def test_validate_report_keys_flags_hallucinated_keys() -> None:
     assert "ALERTA ANTI-ALUCINAÇÃO" in alert
     assert "DDC-999" in alert
     assert "DDC-1234" in alert
+
+
+def test_collect_valid_keys_includes_parent_links_and_comments() -> None:
+    issues = [
+        {
+            "key": "DDC-1945",
+            "parent": {"key": "DDC-1000"},
+            "issuelinks": [{"linked_key": "DDC-2190"}],
+            "description": "Relacionado a DDC-1946.",
+            "comments": [{"body": "Bugs abertos em DDC-2264 e DDC-2265."}],
+        }
+    ]
+    valid = collect_valid_keys(issues, project_key="DDC")
+    assert valid == {"DDC-1945", "DDC-1000", "DDC-2190", "DDC-1946", "DDC-2264", "DDC-2265"}

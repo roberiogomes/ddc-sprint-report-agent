@@ -13,7 +13,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.auditor import validate_report_keys
+from src.auditor import collect_valid_keys, validate_report_keys
 from src.config import Settings, get_settings
 from src.generator import ReportGenerationError, ReportGenerator
 from src.jira_client import JiraClient, JiraClientError
@@ -90,12 +90,11 @@ def handle_sprint_completed(
         enriched_scope_diff=enriched_scope_diff,
     )
 
-    # 6. Validador Anti-Alucinação contra a união das chaves do snapshot inicial e do estado final
-    valid_keys = {str(issue["key"]) for issue in final_issues if issue.get("key")}
+    # 6. Validador Anti-Alucinação contra a união das chaves reais do snapshot inicial e do estado final
+    all_source_issues = list(final_issues)
     if start_issues:
-        valid_keys.update(
-            str(issue["key"]) for issue in start_issues if issue.get("key")
-        )
+        all_source_issues.extend(start_issues)
+    valid_keys = collect_valid_keys(all_source_issues, project_key=project_key)
 
     key_validation = validate_report_keys(
         report_text=report_markdown,

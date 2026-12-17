@@ -14,7 +14,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.auditor import audit_planning_issues, validate_report_keys
+from src.auditor import audit_planning_issues, collect_valid_keys, validate_report_keys
 from src.config import Settings, get_settings
 from src.generator import ReportGenerationError, ReportGenerator
 from src.jira_client import JiraClient, JiraClientError
@@ -82,8 +82,8 @@ def handle_sprint_started(
         issues=issues,
     )
 
-    # 5. Validação Anti-Alucinação de chaves Jira
-    valid_keys = {str(issue["key"]) for issue in issues if issue.get("key")}
+    # 5. Validação Anti-Alucinação de chaves Jira (issues + parent/links/comentários reais)
+    valid_keys = collect_valid_keys(issues, project_key=project_key)
     key_validation = validate_report_keys(
         report_text=report_markdown,
         valid_keys=valid_keys,
