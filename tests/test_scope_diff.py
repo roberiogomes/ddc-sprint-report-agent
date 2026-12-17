@@ -10,26 +10,28 @@ def _make_issue(
     summary: str = "Sample task",
     status_category_key: str = "done",
     status_category: str = "Done",
+    story_points: float | None = None,
 ) -> dict:
     return {
         "key": key,
         "summary": summary,
         "status_category_key": status_category_key,
         "status_category": status_category,
+        "story_points": story_points,
     }
 
 
 def test_compute_scope_diff_with_baseline() -> None:
     start_issues = [
-        _make_issue("DDC-101", "Done planned", "done", "Done"),
-        _make_issue("DDC-102", "Carried over", "indeterminate", "In Progress"),
-        _make_issue("DDC-103", "Removed mid-sprint", "new", "To Do"),
+        _make_issue("DDC-101", "Done planned", "done", "Done", story_points=5),
+        _make_issue("DDC-102", "Carried over", "indeterminate", "In Progress", story_points=3),
+        _make_issue("DDC-103", "Removed mid-sprint", "new", "To Do", story_points=2),
     ]
     final_issues = [
-        _make_issue("DDC-101", "Done planned", "done", "Done"),
-        _make_issue("DDC-102", "Carried over", "indeterminate", "In Progress"),
-        _make_issue("DDC-104", "Added urgent bug", "done", "Done"),
-        _make_issue("DDC-105", "Added still open", "new", "To Do"),
+        _make_issue("DDC-101", "Done planned", "done", "Done", story_points=5),
+        _make_issue("DDC-102", "Carried over", "indeterminate", "In Progress", story_points=3),
+        _make_issue("DDC-104", "Added urgent bug", "done", "Done", story_points=1),
+        _make_issue("DDC-105", "Added still open", "new", "To Do", story_points=2),
     ]
 
     result = compute_scope_diff(start_issues, final_issues)
@@ -51,6 +53,14 @@ def test_compute_scope_diff_with_baseline() -> None:
         "removed": 1,
         "carried_over": 2,
         "completion_rate_pct": 50.0,
+        "story_points": {
+            "planned": 10.0,
+            "final": 11.0,
+            "delivered": 6.0,
+            "added": 3.0,
+            "removed": 2.0,
+            "carried_over": 5.0,
+        },
     }
 
 

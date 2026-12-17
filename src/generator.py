@@ -74,6 +74,85 @@ def load_prompt_template(filename: str) -> str:
     return path.read_text(encoding="utf-8").strip()
 
 
+RELEVANT_CHANGELOG_FIELDS = {
+    "status",
+    "sprint",
+    "assignee",
+    "priority",
+    "story points",
+    "fix version",
+    "link",
+    "flagged",
+    "epic link",
+    "parent",
+    "resolution",
+}
+
+
+def compact_issue_for_prompt(
+    issue: dict[str, Any],
+    max_comments: int = 3,
+    max_changelog: int = 6,
+) -> dict[str, Any]:
+    """Prepara a issue com todos os campos relevantes para o Gemini sem excesso de ruído."""
+    compact: dict[str, Any] = {
+        "key": issue.get("key"),
+        "summary": issue.get("summary"),
+        "issuetype": issue.get("issuetype"),
+        "status": issue.get("status"),
+        "status_category": issue.get("status_category"),
+        "priority": issue.get("priority"),
+        "assignee": issue.get("assignee"),
+        "reporter": issue.get("reporter"),
+        "parent": issue.get("parent"),
+        "labels": issue.get("labels") or [],
+        "components": issue.get("components") or [],
+        "fix_versions": issue.get("fix_versions") or [],
+        "story_points": issue.get("story_points"),
+        "sprints": [
+            s.get("name") if isinstance(s, dict) else str(s)
+            for s in (issue.get("sprints") or [])
+        ],
+        "issuelinks": issue.get("issuelinks") or [],
+        "created": issue.get("created"),
+        "updated": issue.get("updated"),
+        "resolutiondate": issue.get("resolutiondate"),
+        "description": (issue.get("description") or "")[:1200],
+    }
+
+    comments = issue.get("recent_comments") or issue.get("comments") or []
+    if comments:
+        compact["comments"] = [
+            {
+                "author": c.get("author"),
+                "created": c.get("created"),
+                "body": (c.get("body") or "")[:500],
+            }
+            for c in comments[-max_comments:]
+        ]
+
+    raw_changelog = issue.get("changelog") or []
+    filtered_changelog: list[dict[str, Any]] = []
+    for entry in raw_changelog:
+        items = [
+            it
+            for it in (entry.get("items") or [])
+            if str(it.get("field") or "").strip().lower() in RELEVANT_CHANGELOG_FIELDS
+        ]
+        if items:
+            filtered_changelog.append(
+                {
+                    "author": entry.get("author"),
+                    "created": entry.get("created"),
+                    "items": items,
+                }
+            )
+    if filtered_changelog:
+        compact["changelog"] = filtered_changelog[-max_changelog:]
+
+    return compact
+
+
 class ReportGenerator:
     """Orquestra chamadas ao Gemini para gerar Planning e Review Reports."""
 
@@ -121,6 +200,17 @@ class ReportGenerator:
             sprint_metadata.get("end_date"),
         )
 
+        prompt_issues = [compact_issue_for_prompt(i, max_comments=2, max_changelog=4) for i in issues]
+        total_story_points = round(
+            sum(
+                float(i["story_points"])
+                for i in issues
+                if isinstance(i.get("story_points"), (int, float))
+                and not isinstance(i.get("story_points"), bool)
+            ),
+            2,
+        )
+
         prompt_data = {
             "sprint_metadata": {
                 "sprint_id": sprint_metadata.get("sprint_id"),
@@ -133,13 +223,18 @@ class ReportGenerator:
                 or self.settings.jira_project_key,
             },
             "total_issues": len(issues),
-            "issues": issues,
+            "total_story_points": total_story_points,
+            "issues": prompt_issues,
         }
 
         user_prompt = (
             "Generate the Sprint Planning Report in strict English following the exact "
             "template in your system instructions. Use the pre-formatted Dates string "
-            f"'{formatted_dates}' and cite ONLY Jira keys present in the JSON below.\n\n"
+            f"'{formatted_dates}' and cite ONLY Jira keys present in the JSON below.\n"
+            "Leverage all rich Jira fields provided: use `issuelinks` (blocks/blocked by/dependencies), "
+            "`priority`, `story_points`, `sprints` history (multi-sprint carry-overs), `comments`, "
+            "and `changelog` to identify concrete Major Risks and Recommendations; use `parent`, "
+            "`components`, `labels`, and `fix_versions` to group deliverables accurately.\n\n"
             f"```json\n{json.dumps(prompt_data, ensure_ascii=False, indent=2)}\n```"
         )
 
@@ -165,7 +260,28 @@ class ReportGenerator:
             sprint_metadata.get("end_date"),
         )
 
-        diff_payload = enriched_scope_diff or scope_diff.to_prompt_dict()
+        raw_diff = enriched_scope_diff or scope_diff.to_prompt_dict()
+        diff_payload = {
+            "baseline_available": raw_diff.get("baseline_available"),
+            "metrics": raw_diff.get("metrics"),
+            "added": [
+                compact_issue_for_prompt(i, max_comments=5, max_changelog=10)
+                for i in (raw_diff.get("added") or [])
+            ],
+            "removed": [
+                compact_issue_for_prompt(i, max_comments=5, max_changelog=10)
+                for i in (raw_diff.get("removed") or [])
+            ],
+            "carried_over": [
+                compact_issue_for_prompt(i, max_comments=5, max_changelog=10)
+                for i in (raw_diff.get("carried_over") or [])
+            ],
+        }
+        prompt_final_issues = [
+            compact_issue_for_prompt(i, max_comments=2, max_changelog=4)
+            for i in final_issues
+        ]
+
         degraded_note = ""
         if not scope_diff.baseline_available:
             degraded_note = (
@@ -186,15 +302,18 @@ class ReportGenerator:
                 or self.settings.jira_project_key,
             },
             "scope_diff": diff_payload,
-            "final_issues": final_issues,
+            "final_issues": prompt_final_issues,
         }
 
         user_prompt = (
             "Generate the Sprint Review Report in strict English following the exact "
             "Markdown template in your system instructions. Use the pre-formatted Dates "
             f"string '{formatted_dates}'. Rely on the deterministic `scope_diff` object "
-            "for Added, Removed, and Carried Over items (and their `recent_comments` when "
-            "present to infer the reason). Cite ONLY Jira keys present in the JSON below.\n"
+            "for Added, Removed, and Carried Over items, and use `comments`, `changelog` "
+            "transitions (status, Sprint, assignee, Flagged), `issuelinks` (blocks/blocked by), "
+            "`story_points`, `sprints` history, `fix_versions`, and `resolutiondate` to "
+            "accurately explain achievements, blockers, and scope-change reasons. "
+            "Cite ONLY Jira keys present in the JSON below.\n"
             f"{degraded_note}\n\n"
             f"```json\n{json.dumps(prompt_data, ensure_ascii=False, indent=2)}\n```"
         )

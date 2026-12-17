@@ -210,12 +210,24 @@ class SlackNotifier:
         added_label = str(metrics["added"]) if metrics["added"] is not None else "N/A"
         removed_label = str(metrics["removed"]) if metrics["removed"] is not None else "N/A"
 
+        sp_metrics = metrics.get("story_points") or {}
+        sp_line = ""
+        if (sp_metrics.get("final") or 0) > 0 or (sp_metrics.get("planned") or 0) > 0:
+            sp_planned = (
+                str(sp_metrics["planned"]) if sp_metrics.get("planned") is not None else "N/A"
+            )
+            sp_line = (
+                f"\n• Story Points: *{sp_metrics.get('delivered', 0)}* entregues "
+                f"/ *{sp_metrics.get('final', 0)}* finais (planejado: *{sp_planned}*)"
+            )
+
         metrics_summary = (
             "*Métricas de Aderência da Sprint:*\n"
             f"• Planejado (baseline): *{planned_label}*\n"
             f"• Total final na sprint: *{metrics['total_final']}*\n"
             f"• Entregue (Done): *{metrics['delivered']}* ({metrics['completion_rate_pct']}%)\n"
             f"• Added: *{added_label}* | Removed: *{removed_label}* | Carried Over: *{metrics['carried_over']}*"
+            f"{sp_line}"
         )
         blocks.append(
             {

@@ -56,8 +56,9 @@ Copie `.env.example` para `.env` e preencha os valores:
 | `JIRA_SESSION_TOKEN` | Se `session` | Token de sessão do navegador (`cloud.session.token`) para `JIRA_AUTH_STRATEGY="session"` (bypass SSO) |
 | `JIRA_XSRF_TOKEN` | Opcional (`session`) | Token XSRF (`atlassian.xsrf.token`) para `JIRA_AUTH_STRATEGY="session"` |
 | `JIRA_PROJECT_KEY` | Não | Chave padrão do projeto (padrão: `DDC`) |
+| `JIRA_STORY_POINTS_FIELD` | Não | ID do customfield de Story Points (se vazio, detecta automaticamente entre `customfield_10016`, `10002`, `10004`, `10008`, `10026`) |
 | `GEMINI_API_KEY` | Sim | Chave da API do Google Gemini |
-| `GEMINI_MODEL` | Não | Modelo Gemini utilizado (padrão: `gemini-2.5-flash`) |
+| `GEMINI_MODEL` | Não | Modelo Gemini utilizado (padrão: `gemini-3.5-flash-lite`) |
 | `SLACK_WEBHOOK_URL` | Recomendada | Incoming Webhook do canal das lideranças no Slack |
 | `WEBHOOK_SECRET` | Sim | Segredo compartilhado enviado pelo Jira Automation no header `X-Webhook-Secret` |
 | `BLOB_READ_WRITE_TOKEN` | Produção | Token do Vercel Blob para persistir snapshots; se vazio, usa fallback local em `/tmp/ddc_sprint_snapshots` |

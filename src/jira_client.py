@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 import requests
@@ -12,8 +13,31 @@ from src.config import Settings
 logger = logging.getLogger(__name__)
 
 SPRINT_ISSUE_FIELDS = (
-    "summary,issuetype,status,assignee,priority,labels,components,parent,description"
+    "key,summary,description,status,priority,assignee,reporter,issuetype,parent,"
+    "labels,components,issuelinks,created,updated,resolutiondate,fixVersions,"
+    "customfield_10014,customfield_10020,customfield_10010,customfield_10007,"
+    "customfield_10005,customfield_10002,customfield_10004,customfield_10008,"
+    "customfield_10026,customfield_10016,comment"
 )
+
+SPRINT_CUSTOM_FIELDS = (
+    "customfield_10020",
+    "customfield_10010",
+    "customfield_10007",
+    "customfield_10005",
+)
+
+STORY_POINTS_CUSTOM_FIELDS = (
+    "customfield_10016",
+    "customfield_10002",
+    "customfield_10004",
+    "customfield_10008",
+    "customfield_10026",
+)
+
+GREENHOPPER_SPRINT_NAME_RE = re.compile(r"name=([^,\]]+)")
+GREENHOPPER_SPRINT_STATE_RE = re.compile(r"state=([^,\]]+)")
+GREENHOPPER_SPRINT_ID_RE = re.compile(r"id=(\d+)")
 
 
 class JiraClientError(RuntimeError):
@@ -92,25 +116,227 @@ def adf_to_text(node: Any) -> str:
     return "\n\n".join(p for p in parts if p).strip()
 
 
-def normalize_issue(raw_issue: dict[str, Any]) -> dict[str, Any]:
-    """Extrai um payload enxuto e padronizado de uma issue retornada pelo Jira."""
+def _parse_user_name(user_obj: Any) -> str | None:
+    if not isinstance(user_obj, dict):
+        return None
+    name = str(user_obj.get("displayName") or user_obj.get("emailAddress") or "").strip()
+    return name or None
+
+
+def _parse_parent(fields: dict[str, Any]) -> dict[str, str] | None:
+    """Extrai parent moderno (Épico/Feature) com fallback para customfield_10014 (Epic Link)."""
+    parent_obj = fields.get("parent")
+    if isinstance(parent_obj, dict) and parent_obj.get("key"):
+        parent_fields = parent_obj.get("fields") or {}
+        parent_type = (parent_fields.get("issuetype") or {}).get("name") or ""
+        return {
+            "key": str(parent_obj["key"]).strip(),
+            "summary": str(parent_fields.get("summary") or "").strip(),
+            "issuetype": str(parent_type).strip(),
+        }
+
+    epic_link = fields.get("customfield_10014")
+    if isinstance(epic_link, str) and epic_link.strip():
+        return {
+            "key": epic_link.strip(),
+            "summary": "",
+            "issuetype": "Epic",
+        }
+    return None
+
+
+def _parse_issue_links(raw_links: Any) -> list[dict[str, str]]:
+    """Extrai vínculos entre issues (Blocks, Is blocked by, Relates to, etc.)."""
+    if not isinstance(raw_links, list):
+        return []
+    parsed: list[dict[str, str]] = []
+    for link in raw_links:
+        if not isinstance(link, dict):
+            continue
+        link_type = link.get("type") or {}
+        type_name = str(link_type.get("name") or "").strip()
+
+        if isinstance(link.get("outwardIssue"), dict):
+            target = link["outwardIssue"]
+            direction = "outward"
+            relation = str(link_type.get("outward") or type_name).strip()
+        elif isinstance(link.get("inwardIssue"), dict):
+            target = link["inwardIssue"]
+            direction = "inward"
+            relation = str(link_type.get("inward") or type_name).strip()
+        else:
+            continue
+
+        target_key = str(target.get("key") or "").strip()
+        if not target_key:
+            continue
+        target_fields = target.get("fields") or {}
+        target_status = (target_fields.get("status") or {}).get("name") or ""
+        parsed.append(
+            {
+                "type": type_name,
+                "direction": direction,
+                "relation": relation,
+                "linked_key": target_key,
+                "linked_summary": str(target_fields.get("summary") or "").strip(),
+                "linked_status": str(target_status).strip(),
+            }
+        )
+    return parsed
+
+
+def _parse_sprints(fields: dict[str, Any]) -> list[dict[str, Any]]:
+    """Extrai sprints (Cloud: lista de objetos; Server: strings GreenHopper)."""
+    sprints: list[dict[str, Any]] = []
+    seen_names: set[str] = set()
+
+    for field_id in SPRINT_CUSTOM_FIELDS:
+        raw_val = fields.get(field_id)
+        if not raw_val:
+            continue
+        entries = raw_val if isinstance(raw_val, list) else [raw_val]
+        for entry in entries:
+            name = ""
+            state = ""
+            sprint_id: int | None = None
+            if isinstance(entry, dict):
+                name = str(entry.get("name") or "").strip()
+                state = str(entry.get("state") or "").strip()
+                if entry.get("id") is not None:
+                    try:
+                        sprint_id = int(entry["id"])
+                    except (TypeError, ValueError):
+                        sprint_id = None
+            elif isinstance(entry, str):
+                name_match = GREENHOPPER_SPRINT_NAME_RE.search(entry)
+                state_match = GREENHOPPER_SPRINT_STATE_RE.search(entry)
+                id_match = GREENHOPPER_SPRINT_ID_RE.search(entry)
+                name = name_match.group(1).strip() if name_match else entry.strip()
+                state = state_match.group(1).strip() if state_match else ""
+                if id_match:
+                    sprint_id = int(id_match.group(1))
+
+            if name and name not in seen_names:
+                seen_names.add(name)
+                item: dict[str, Any] = {"name": name}
+                if sprint_id is not None:
+                    item["id"] = sprint_id
+                if state:
+                    item["state"] = state
+                sprints.append(item)
+        if sprints:
+            break
+
+    return sprints
+
+
+def _parse_story_points(
+    fields: dict[str, Any],
+    story_points_field: str | None = None,
+) -> float | None:
+    """Retorna o primeiro valor numérico não-nulo de Story Points entre os customfields."""
+    candidates: list[str] = []
+    if story_points_field and story_points_field.strip():
+        candidates.append(story_points_field.strip())
+    for field_id in STORY_POINTS_CUSTOM_FIELDS:
+        if field_id not in candidates:
+            candidates.append(field_id)
+
+    for field_id in candidates:
+        val = fields.get(field_id)
+        if val is None or isinstance(val, bool):
+            continue
+        if isinstance(val, (int, float)):
+            return float(val)
+        if isinstance(val, str) and val.strip():
+            try:
+                return float(val.strip())
+            except ValueError:
+                continue
+    return None
+
+
+def _parse_comments_list(raw_comments: Any) -> list[dict[str, str]]:
+    if not isinstance(raw_comments, list):
+        return []
+    parsed: list[dict[str, str]] = []
+    for item in raw_comments:
+        if not isinstance(item, dict):
+            continue
+        body = adf_to_text(item.get("body"))
+        if not body:
+            continue
+        parsed.append(
+            {
+                "id": str(item.get("id") or ""),
+                "author": _parse_user_name(item.get("author")) or "Unknown",
+                "created": str(item.get("created") or ""),
+                "body": body,
+            }
+        )
+    return parsed
+
+
+def _parse_comments_field(raw_comment_field: Any) -> tuple[list[dict[str, str]], int]:
+    if not isinstance(raw_comment_field, dict):
+        return [], 0
+    comments = _parse_comments_list(raw_comment_field.get("comments"))
+    total = int(raw_comment_field.get("total", len(comments)))
+    return comments, total
+
+
+def _parse_changelog_histories(raw_histories: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw_histories, list):
+        return []
+    histories: list[dict[str, Any]] = []
+    for hist in raw_histories:
+        if not isinstance(hist, dict):
+            continue
+        raw_items = hist.get("items") or []
+        items: list[dict[str, str | None]] = []
+        for change in raw_items:
+            if not isinstance(change, dict):
+                continue
+            field_name = str(change.get("field") or "").strip()
+            if not field_name:
+                continue
+            items.append(
+                {
+                    "field": field_name,
+                    "from": change.get("fromString") if change.get("fromString") is not None else change.get("from"),
+                    "to": change.get("toString") if change.get("toString") is not None else change.get("to"),
+                }
+            )
+        if items:
+            histories.append(
+                {
+                    "author": _parse_user_name(hist.get("author")) or "Unknown",
+                    "created": str(hist.get("created") or ""),
+                    "items": items,
+                }
+            )
+    return histories
+
+
+def _parse_changelog_root(raw_changelog: Any) -> tuple[list[dict[str, Any]], int]:
+    if not isinstance(raw_changelog, dict):
+        return [], 0
+    histories = _parse_changelog_histories(raw_changelog.get("histories"))
+    total = int(raw_changelog.get("total", len(histories)))
+    return histories, total
+
+
+def normalize_issue(
+    raw_issue: dict[str, Any],
+    story_points_field: str | None = None,
+) -> dict[str, Any]:
+    """Extrai um payload completo e padronizado de uma issue retornada pelo Jira."""
     fields = raw_issue.get("fields") or {}
 
     status_obj = fields.get("status") or {}
     status_category = status_obj.get("statusCategory") or {}
-
-    assignee_obj = fields.get("assignee") or {}
     priority_obj = fields.get("priority") or {}
     issuetype_obj = fields.get("issuetype") or {}
-
-    parent_obj = fields.get("parent") or {}
-    parent_fields = parent_obj.get("fields") or {}
-    parent_data: dict[str, str] | None = None
-    if parent_obj.get("key"):
-        parent_data = {
-            "key": str(parent_obj["key"]),
-            "summary": str(parent_fields.get("summary") or ""),
-        }
 
     components = [
         str(comp.get("name"))
@@ -118,8 +344,14 @@ def normalize_issue(raw_issue: dict[str, Any]) -> dict[str, Any]:
         if isinstance(comp, dict) and comp.get("name")
     ]
     labels = [str(label) for label in (fields.get("labels") or []) if label]
+    fix_versions = [
+        str(ver.get("name"))
+        for ver in (fields.get("fixVersions") or [])
+        if isinstance(ver, dict) and ver.get("name")
+    ]
 
-    description_text = adf_to_text(fields.get("description"))
+    comments, comments_total = _parse_comments_field(fields.get("comment"))
+    changelog, changelog_total = _parse_changelog_root(raw_issue.get("changelog"))
 
     return {
         "key": str(raw_issue.get("key") or "").strip(),
@@ -128,15 +360,24 @@ def normalize_issue(raw_issue: dict[str, Any]) -> dict[str, Any]:
         "status": str(status_obj.get("name") or "").strip(),
         "status_category": str(status_category.get("name") or "").strip(),
         "status_category_key": str(status_category.get("key") or "").strip().lower(),
-        "assignee": (
-            str(assignee_obj.get("displayName") or assignee_obj.get("emailAddress") or "").strip()
-            or None
-        ),
+        "assignee": _parse_user_name(fields.get("assignee")),
+        "reporter": _parse_user_name(fields.get("reporter")),
         "priority": str(priority_obj.get("name") or "").strip() or None,
         "labels": labels,
         "components": components,
-        "parent": parent_data,
-        "description": description_text,
+        "fix_versions": fix_versions,
+        "parent": _parse_parent(fields),
+        "issuelinks": _parse_issue_links(fields.get("issuelinks")),
+        "sprints": _parse_sprints(fields),
+        "story_points": _parse_story_points(fields, story_points_field=story_points_field),
+        "created": str(fields.get("created") or "").strip() or None,
+        "updated": str(fields.get("updated") or "").strip() or None,
+        "resolutiondate": str(fields.get("resolutiondate") or "").strip() or None,
+        "description": adf_to_text(fields.get("description")),
+        "comments": comments,
+        "comments_total": comments_total,
+        "changelog": changelog,
+        "changelog_total": changelog_total,
     }
 
 
@@ -166,6 +407,7 @@ class JiraClient:
         api_token: str = "",
         session_token: str = "",
         xsrf_token: str = "",
+        story_points_field: str = "",
         timeout: int = 30,
         session: requests.Session | None = None,
     ) -> None:
@@ -180,6 +422,7 @@ class JiraClient:
 
         self.base_url = base_url.rstrip("/")
         self.auth_strategy = strategy
+        self.story_points_field = story_points_field.strip()
         self.timeout = timeout
         self.session = session or requests.Session()
         self.session.headers.update({"Accept": "application/json"})
@@ -217,23 +460,29 @@ class JiraClient:
             api_token=settings.jira_api_token,
             session_token=settings.jira_session_token,
             xsrf_token=settings.jira_xsrf_token,
+            story_points_field=settings.jira_story_points_field,
         )
 
     def get_sprint_issues(
         self,
         sprint_id: str | int,
-        page_size: int = 50,
+        page_size: int = 100,
     ) -> list[dict[str, Any]]:
-        """Busca todas as issues da sprint via API Agile com paginação completa."""
+        """Busca todas as issues da sprint via API Agile com expand=changelog e paginação."""
         url = f"{self.base_url}/rest/agile/1.0/sprint/{sprint_id}/issue"
         issues: list[dict[str, Any]] = []
         start_at = 0
+
+        fields_param = SPRINT_ISSUE_FIELDS
+        if self.story_points_field and self.story_points_field not in fields_param:
+            fields_param = f"{fields_param},{self.story_points_field}"
 
         while True:
             params = {
                 "startAt": start_at,
                 "maxResults": page_size,
-                "fields": SPRINT_ISSUE_FIELDS,
+                "expand": "changelog",
+                "fields": fields_param,
             }
             try:
                 response = self.session.get(url, params=params, timeout=self.timeout)
@@ -245,7 +494,10 @@ class JiraClient:
 
             data = response.json()
             raw_issues = data.get("issues") or []
-            issues.extend(normalize_issue(item) for item in raw_issues)
+            issues.extend(
+                normalize_issue(item, story_points_field=self.story_points_field)
+                for item in raw_issues
+            )
 
             total = int(data.get("total", len(issues)))
             start_at += len(raw_issues)
@@ -255,6 +507,75 @@ class JiraClient:
 
         logger.info("Carregadas %d issues da sprint %s no Jira.", len(issues), sprint_id)
         return issues
+
+    def get_all_issue_comments(
+        self,
+        issue_key: str,
+        page_size: int = 50,
+    ) -> list[dict[str, str]]:
+        """Pagina todos os comentários de uma issue quando truncated no retorno em lote."""
+        url = f"{self.base_url}/rest/api/3/issue/{issue_key}/comment"
+        all_comments: list[dict[str, str]] = []
+        start_at = 0
+
+        while True:
+            params = {"startAt": start_at, "maxResults": page_size}
+            try:
+                response = self.session.get(url, params=params, timeout=self.timeout)
+                response.raise_for_status()
+            except requests.RequestException as exc:
+                logger.warning(
+                    "Não foi possível paginar comentários da issue %s: %s",
+                    issue_key,
+                    exc,
+                )
+                break
+
+            data = response.json()
+            raw_comments = data.get("comments") or []
+            all_comments.extend(_parse_comments_list(raw_comments))
+
+            total = int(data.get("total", len(all_comments)))
+            start_at += len(raw_comments)
+            if not raw_comments or start_at >= total:
+                break
+
+        return all_comments
+
+    def get_all_issue_changelog(
+        self,
+        issue_key: str,
+        page_size: int = 100,
+    ) -> list[dict[str, Any]]:
+        """Pagina todo o changelog de uma issue quando truncated no retorno em lote."""
+        url = f"{self.base_url}/rest/api/3/issue/{issue_key}/changelog"
+        all_histories: list[dict[str, Any]] = []
+        start_at = 0
+
+        while True:
+            params = {"startAt": start_at, "maxResults": page_size}
+            try:
+                response = self.session.get(url, params=params, timeout=self.timeout)
+                response.raise_for_status()
+            except requests.RequestException as exc:
+                logger.warning(
+                    "Não foi possível paginar changelog da issue %s: %s",
+                    issue_key,
+                    exc,
+                )
+                break
+
+            data = response.json()
+            raw_values = data.get("values") or data.get("histories") or []
+            all_histories.extend(_parse_changelog_histories(raw_values))
+
+            is_last = bool(data.get("isLast", False))
+            total = int(data.get("total", len(all_histories)))
+            start_at += len(raw_values)
+            if is_last or not raw_values or start_at >= total:
+                break
+
+        return all_histories
 
     def get_issue_comments(
         self,
@@ -279,35 +600,38 @@ class JiraClient:
             return []
 
         data = response.json()
-        raw_comments = data.get("comments") or []
-        comments: list[dict[str, str]] = []
-        for item in raw_comments[:limit]:
-            author = (item.get("author") or {}).get("displayName") or "Unknown"
-            created = str(item.get("created") or "")
-            body = adf_to_text(item.get("body"))
-            if body:
-                comments.append(
-                    {
-                        "author": str(author),
-                        "created": created,
-                        "body": body,
-                    }
-                )
-        return comments
+        return _parse_comments_list(data.get("comments") or [])[:limit]
 
     def enrich_issues_with_comments(
         self,
         issues: list[dict[str, Any]],
-        limit: int = 3,
+        limit: int = 5,
     ) -> list[dict[str, Any]]:
-        """Retorna cópias das issues enriquecidas com os últimos comentários do Jira."""
+        """Garante comentários e changelog completos (paginando se truncados) nas issues do diff."""
         enriched: list[dict[str, Any]] = []
         for issue in issues:
-            key = issue.get("key")
+            key = str(issue.get("key") or "").strip()
             item_copy = dict(issue)
-            if key:
-                item_copy["recent_comments"] = self.get_issue_comments(str(key), limit=limit)
-            else:
-                item_copy["recent_comments"] = []
+
+            comments = list(item_copy.get("comments") or [])
+            comments_total = int(item_copy.get("comments_total") or len(comments))
+            if key and comments_total > len(comments):
+                comments = self.get_all_issue_comments(key)
+                item_copy["comments"] = comments
+                item_copy["comments_total"] = len(comments)
+            elif key and not comments and "comments_total" not in item_copy:
+                comments = self.get_issue_comments(key, limit=limit)
+                item_copy["comments"] = comments
+                item_copy["comments_total"] = len(comments)
+
+            item_copy["recent_comments"] = comments[-limit:] if limit > 0 else comments
+
+            changelog = list(item_copy.get("changelog") or [])
+            changelog_total = int(item_copy.get("changelog_total") or len(changelog))
+            if key and changelog_total > len(changelog):
+                changelog = self.get_all_issue_changelog(key)
+                item_copy["changelog"] = changelog
+                item_copy["changelog_total"] = len(changelog)
+
             enriched.append(item_copy)
         return enriched

@@ -27,6 +27,15 @@ def is_issue_done(issue: dict[str, Any]) -> bool:
     return nested_key == "done" or nested_name == "done"
 
 
+def _sum_story_points(issues: list[dict[str, Any]]) -> float:
+    total = 0.0
+    for issue in issues:
+        sp = issue.get("story_points")
+        if isinstance(sp, (int, float)) and not isinstance(sp, bool):
+            total += float(sp)
+    return round(total, 2)
+
+
 @dataclass
 class ScopeDiffResult:
     """Resultado determinístico da comparação entre baseline inicial e estado final."""
@@ -38,6 +47,8 @@ class ScopeDiffResult:
     added: list[dict[str, Any]]
     removed: list[dict[str, Any]]
     carried_over: list[dict[str, Any]]
+    planned_story_points: float | None = None
+    final_story_points: float = 0.0
 
     @property
     def completed_count(self) -> int:
@@ -72,6 +83,14 @@ class ScopeDiffResult:
             "removed": self.removed_count if self.baseline_available else None,
             "carried_over": self.carried_over_count,
             "completion_rate_pct": self.completion_rate_pct,
+            "story_points": {
+                "planned": self.planned_story_points,
+                "final": self.final_story_points,
+                "delivered": _sum_story_points(self.completed),
+                "added": _sum_story_points(self.added) if self.baseline_available else None,
+                "removed": _sum_story_points(self.removed) if self.baseline_available else None,
+                "carried_over": _sum_story_points(self.carried_over),
+            },
         }
 
     def to_prompt_dict(self) -> dict[str, Any]:
@@ -98,6 +117,8 @@ def compute_scope_diff(
     completed = [issue for issue in final_issues if is_issue_done(issue)]
     carried_over = [issue for issue in final_issues if not is_issue_done(issue)]
 
+    final_sp = _sum_story_points(final_issues)
+
     if start_issues is None:
         return ScopeDiffResult(
             baseline_available=False,
@@ -107,6 +128,8 @@ def compute_scope_diff(
             added=[],
             removed=[],
             carried_over=carried_over,
+            planned_story_points=None,
+            final_story_points=final_sp,
         )
 
     start_by_key = {
@@ -139,4 +162,6 @@ def compute_scope_diff(
         added=added,
         removed=removed,
         carried_over=carried_over,
+        planned_story_points=_sum_story_points(list(start_by_key.values())),
+        final_story_points=final_sp,
     )

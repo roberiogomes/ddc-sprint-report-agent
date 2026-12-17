@@ -27,6 +27,7 @@ class Settings:
     jira_session_token: str
     jira_xsrf_token: str
     jira_project_key: str
+    jira_story_points_field: str
     gemini_api_key: str
     gemini_model: str
     slack_webhook_url: str
@@ -102,8 +103,12 @@ def get_settings() -> Settings:
     jira_session_token = os.getenv("JIRA_SESSION_TOKEN", "").strip()
     jira_xsrf_token = os.getenv("JIRA_XSRF_TOKEN", "").strip()
     jira_project_key = os.getenv("JIRA_PROJECT_KEY", "DDC").strip() or "DDC"
+    jira_story_points_field = os.getenv("JIRA_STORY_POINTS_FIELD", "").strip()
     gemini_api_key = os.getenv("GEMINI_API_KEY", "").strip()
-    gemini_model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+    gemini_model = (
+        os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
+        or "gemini-3.5-flash-lite"
+    )
     slack_webhook_url = os.getenv("SLACK_WEBHOOK_URL", "").strip()
     webhook_secret = os.getenv("WEBHOOK_SECRET", "").strip()
     blob_read_write_token = os.getenv("BLOB_READ_WRITE_TOKEN", "").strip()
@@ -120,6 +125,7 @@ def get_settings() -> Settings:
         jira_session_token=jira_session_token,
         jira_xsrf_token=jira_xsrf_token,
         jira_project_key=jira_project_key,
+        jira_story_points_field=jira_story_points_field,
         gemini_api_key=gemini_api_key,
         gemini_model=gemini_model,
         slack_webhook_url=slack_webhook_url,
