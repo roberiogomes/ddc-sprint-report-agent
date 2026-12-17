@@ -101,24 +101,30 @@ def compact_issue_for_prompt(
         "issuetype": issue.get("issuetype"),
         "status": issue.get("status"),
         "status_category": issue.get("status_category"),
+    }
+
+    optional_fields = {
         "priority": issue.get("priority"),
         "assignee": issue.get("assignee"),
         "reporter": issue.get("reporter"),
         "parent": issue.get("parent"),
-        "labels": issue.get("labels") or [],
-        "components": issue.get("components") or [],
-        "fix_versions": issue.get("fix_versions") or [],
+        "labels": issue.get("labels") or None,
+        "components": issue.get("components") or None,
+        "fix_versions": issue.get("fix_versions") or None,
         "story_points": issue.get("story_points"),
         "sprints": [
             s.get("name") if isinstance(s, dict) else str(s)
             for s in (issue.get("sprints") or [])
-        ],
-        "issuelinks": issue.get("issuelinks") or [],
+        ] or None,
+        "issuelinks": issue.get("issuelinks") or None,
         "created": issue.get("created"),
         "updated": issue.get("updated"),
         "resolutiondate": issue.get("resolutiondate"),
-        "description": (issue.get("description") or "")[:1200],
+        "description": (issue.get("description") or "").strip()[:800] or None,
     }
+    for k, v in optional_fields.items():
+        if v is not None and v != "":
+            compact[k] = v
 
     comments = issue.get("recent_comments") or issue.get("comments") or []
     if comments:
@@ -235,7 +241,7 @@ class ReportGenerator:
             "`priority`, `story_points`, `sprints` history (multi-sprint carry-overs), `comments`, "
             "and `changelog` to identify concrete Major Risks and Recommendations; use `parent`, "
             "`components`, `labels`, and `fix_versions` to group deliverables accurately.\n\n"
-            f"```json\n{json.dumps(prompt_data, ensure_ascii=False, indent=2)}\n```"
+            f"```json\n{json.dumps(prompt_data, ensure_ascii=False, separators=(',', ':'))}\n```"
         )
 
         logger.info(
@@ -315,7 +321,7 @@ class ReportGenerator:
             "accurately explain achievements, blockers, and scope-change reasons. "
             "Cite ONLY Jira keys present in the JSON below.\n"
             f"{degraded_note}\n\n"
-            f"```json\n{json.dumps(prompt_data, ensure_ascii=False, indent=2)}\n```"
+            f"```json\n{json.dumps(prompt_data, ensure_ascii=False, separators=(',', ':'))}\n```"
         )
 
         logger.info(
