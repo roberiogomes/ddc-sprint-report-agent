@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any
@@ -104,6 +105,7 @@ class VercelBlobStorage(SnapshotStorage):
         self.access = (access or "private").strip().lower()
         self.timeout = timeout
         self.session = session
+        os.environ["BLOB_READ_WRITE_TOKEN"] = self.token
 
     def save_snapshot(
         self,
@@ -124,7 +126,6 @@ class VercelBlobStorage(SnapshotStorage):
                 content_type="application/json",
                 add_random_suffix=False,
                 allow_overwrite=True,
-                token=self.token,
             )
 
         try:
@@ -160,7 +161,6 @@ class VercelBlobStorage(SnapshotStorage):
             return vercel_blob.get_blob(
                 pathname,
                 access=access_mode,
-                token=self.token,
             )
 
         try:
