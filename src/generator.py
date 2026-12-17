@@ -1,0 +1,208 @@
+"""Geração dos relatórios executivos em inglês via Google Gemini (google-genai)."""
+
+from __future__ import annotations
+
+import json
+import logging
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from src.config import PROJECT_ROOT, Settings
+from src.scope_diff import ScopeDiffResult
+
+logger = logging.getLogger(__name__)
+
+PROMPTS_DIR = PROJECT_ROOT / "prompts"
+EN_MONTHS = (
+    "",
+    "Jan",
+    "Feb",
+    "Mar",
+    "Apr",
+    "May",
+    "Jun",
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct",
+    "Nov",
+    "Dec",
+)
+
+
+class ReportGenerationError(RuntimeError):
+    """Erro durante a geração do relatório pelo Gemini."""
+
+
+def format_single_date_en(raw_date: str | None) -> str:
+    """Converte uma data ISO do Jira para DD/Mmm/YYYY em inglês (ex.: 25/May/2026)."""
+    if not raw_date or not str(raw_date).strip():
+        return "TBD"
+
+    text = str(raw_date).strip()
+    # Normaliza sufixo Z para compatibilidade com Python 3.9/3.10/3.11+
+    normalized = text.replace("Z", "+00:00")
+
+    parsed: datetime | None = None
+    try:
+        parsed = datetime.fromisoformat(normalized)
+    except ValueError:
+        for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%Y-%m-%dT%H:%M:%S.%f%z", "%Y-%m-%dT%H:%M:%S%z"):
+            try:
+                parsed = datetime.strptime(text, fmt)
+                break
+            except ValueError:
+                continue
+
+    if parsed is None:
+        return text
+
+    return f"{parsed.day:02d}/{EN_MONTHS[parsed.month]}/{parsed.year}"
+
+
+def format_sprint_dates(start_date: str | None, end_date: str | None) -> str:
+    """Formata o intervalo de datas no padrão DD/Mmm/YYYY - DD/Mmm/YYYY."""
+    return f"{format_single_date_en(start_date)} - {format_single_date_en(end_date)}"
+
+
+def load_prompt_template(filename: str) -> str:
+    """Lê o arquivo de system_instruction na pasta prompts/."""
+    path: Path = PROMPTS_DIR / filename
+    if not path.exists():
+        raise ReportGenerationError(f"Template de prompt não encontrado: {path}")
+    return path.read_text(encoding="utf-8").strip()
+
+
+class ReportGenerator:
+    """Orquestra chamadas ao Gemini para gerar Planning e Review Reports."""
+
+    def __init__(self, settings: Settings) -> None:
+        if not settings.is_gemini_configured:
+            raise ReportGenerationError(
+                "GEMINI_API_KEY não configurada nas variáveis de ambiente."
+            )
+        from google import genai
+
+        self.settings = settings
+        self.client = genai.Client(api_key=settings.gemini_api_key)
+
+    def _call_gemini(self, system_instruction: str, user_payload: str) -> str:
+        from google.genai import types
+
+        try:
+            response = self.client.models.generate_content(
+                model=self.settings.gemini_model,
+                contents=user_payload,
+                config=types.GenerateContentConfig(
+                    system_instruction=system_instruction,
+                    temperature=self.settings.gemini_temperature,
+                ),
+            )
+        except Exception as exc:
+            raise ReportGenerationError(
+                f"Falha ao chamar a API do Gemini ({self.settings.gemini_model}): {exc}"
+            ) from exc
+
+        text = getattr(response, "text", None)
+        if not text or not text.strip():
+            raise ReportGenerationError("A API do Gemini retornou uma resposta vazia.")
+        return text.strip()
+
+    def generate_planning_report(
+        self,
+        sprint_metadata: dict[str, Any],
+        issues: list[dict[str, Any]],
+    ) -> str:
+        """Gera o Sprint Planning Report em inglês a partir do payload inicial."""
+        system_instruction = load_prompt_template("planning_report.md")
+        formatted_dates = format_sprint_dates(
+            sprint_metadata.get("start_date"),
+            sprint_metadata.get("end_date"),
+        )
+
+        prompt_data = {
+            "sprint_metadata": {
+                "sprint_id": sprint_metadata.get("sprint_id"),
+                "sprint_name": sprint_metadata.get("sprint_name"),
+                "dates_formatted": formatted_dates,
+                "start_date_raw": sprint_metadata.get("start_date"),
+                "end_date_raw": sprint_metadata.get("end_date"),
+                "goal": sprint_metadata.get("goal") or "",
+                "project_key": sprint_metadata.get("project_key")
+                or self.settings.jira_project_key,
+            },
+            "total_issues": len(issues),
+            "issues": issues,
+        }
+
+        user_prompt = (
+            "Generate the Sprint Planning Report in strict English following the exact "
+            "template in your system instructions. Use the pre-formatted Dates string "
+            f"'{formatted_dates}' and cite ONLY Jira keys present in the JSON below.\n\n"
+            f"```json\n{json.dumps(prompt_data, ensure_ascii=False, indent=2)}\n```"
+        )
+
+        logger.info(
+            "Gerando Sprint Planning Report para '%s' com %d issues usando %s.",
+            sprint_metadata.get("sprint_name"),
+            len(issues),
+            self.settings.gemini_model,
+        )
+        return self._call_gemini(system_instruction, user_prompt)
+
+    def generate_review_report(
+        self,
+        sprint_metadata: dict[str, Any],
+        final_issues: list[dict[str, Any]],
+        scope_diff: ScopeDiffResult,
+        enriched_scope_diff: dict[str, Any] | None = None,
+    ) -> str:
+        """Gera o Sprint Review Report em inglês confrontando planejado vs. entregue."""
+        system_instruction = load_prompt_template("review_report.md")
+        formatted_dates = format_sprint_dates(
+            sprint_metadata.get("start_date"),
+            sprint_metadata.get("end_date"),
+        )
+
+        diff_payload = enriched_scope_diff or scope_diff.to_prompt_dict()
+        degraded_note = ""
+        if not scope_diff.baseline_available:
+            degraded_note = (
+                "IMPORTANT: The initial sprint snapshot was not available (degraded mode). "
+                "Explicitly state under Added and Removed that baseline comparison was not "
+                "available for this sprint, and focus Scope Changes on Carried Over items."
+            )
+
+        prompt_data = {
+            "sprint_metadata": {
+                "sprint_id": sprint_metadata.get("sprint_id"),
+                "sprint_name": sprint_metadata.get("sprint_name"),
+                "dates_formatted": formatted_dates,
+                "start_date_raw": sprint_metadata.get("start_date"),
+                "end_date_raw": sprint_metadata.get("end_date"),
+                "goal": sprint_metadata.get("goal") or "",
+                "project_key": sprint_metadata.get("project_key")
+                or self.settings.jira_project_key,
+            },
+            "scope_diff": diff_payload,
+            "final_issues": final_issues,
+        }
+
+        user_prompt = (
+            "Generate the Sprint Review Report in strict English following the exact "
+            "Markdown template in your system instructions. Use the pre-formatted Dates "
+            f"string '{formatted_dates}'. Rely on the deterministic `scope_diff` object "
+            "for Added, Removed, and Carried Over items (and their `recent_comments` when "
+            "present to infer the reason). Cite ONLY Jira keys present in the JSON below.\n"
+            f"{degraded_note}\n\n"
+            f"```json\n{json.dumps(prompt_data, ensure_ascii=False, indent=2)}\n```"
+        )
+
+        logger.info(
+            "Gerando Sprint Review Report para '%s' (%d issues finais) usando %s.",
+            sprint_metadata.get("sprint_name"),
+            len(final_issues),
+            self.settings.gemini_model,
+        )
+        return self._call_gemini(system_instruction, user_prompt)

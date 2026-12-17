@@ -1,0 +1,24 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "api/health.py": {
+      "maxDuration": 15
+    },
+    "api/webhook/sprint_started.py": {
+      "maxDuration": 60
+    },
+    "api/webhook/sprint_completed.py": {
+      "maxDuration": 60
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/api/webhook/sprint-started",
+      "destination": "/api/webhook/sprint_started"
+    },
+    {
+      "source": "/api/webhook/sprint-completed",
+      "destination": "/api/webhook/sprint_completed"
+    }
+  ]
+}
