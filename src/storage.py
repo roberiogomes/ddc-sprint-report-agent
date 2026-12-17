@@ -89,9 +89,7 @@ class LocalFileStorage(SnapshotStorage):
 
 
 class VercelBlobStorage(SnapshotStorage):
-    """Storage de snapshots via API REST do Vercel Blob (suporta stores Private e Public)."""
-
-    API_VERSION = "12"
+    """Storage de snapshots via SDK oficial Python da Vercel (suporta stores Private e Public)."""
 
     def __init__(
         self,
@@ -101,38 +99,11 @@ class VercelBlobStorage(SnapshotStorage):
         session: requests.Session | None = None,
     ) -> None:
         if not token:
-            raise StorageError("BLOB_READ_WRITE_TOKEN não configurado.")
+            raise StorageError("BLOB_READ_WRITE_TOKEN / DDC_READ_WRITE_TOKEN não configurado.")
         self.token = token
         self.access = (access or "private").strip().lower()
         self.timeout = timeout
-        self.session = session or requests.Session()
-        self.session.headers.update(
-            {
-                "Authorization": f"Bearer {self.token}",
-                "x-api-version": self.API_VERSION,
-            }
-        )
-
-    def _put_blob(
-        self,
-        url: str,
-        payload_bytes: bytes,
-        access_mode: str,
-    ) -> requests.Response:
-        headers = {
-            "x-api-version": self.API_VERSION,
-            "x-access": access_mode,
-            "x-content-type": "application/json",
-            "x-add-random-suffix": "0",
-            "x-allow-overwrite": "1",
-            "content-type": "application/json",
-        }
-        return self.session.put(
-            url,
-            data=payload_bytes,
-            headers=headers,
-            timeout=self.timeout,
-        )
+        self.session = session
 
     def save_snapshot(
         self,
@@ -140,29 +111,39 @@ class VercelBlobStorage(SnapshotStorage):
         snapshot_data: dict[str, Any],
         project_key: str = "DDC",
     ) -> str:
+        from vercel.blob import sync as vercel_blob
+
         pathname = build_snapshot_pathname(sprint_id, project_key)
-        url = f"{VERCEL_BLOB_API_BASE}/{pathname}"
         payload_bytes = json.dumps(snapshot_data, ensure_ascii=False).encode("utf-8")
 
-        try:
-            response = self._put_blob(url, payload_bytes, self.access)
-            if response.status_code == 400 and "public" in response.text.lower() and self.access == "private":
-                response = self._put_blob(url, payload_bytes, "public")
-            elif response.status_code == 400 and "private" in response.text.lower() and self.access == "public":
-                response = self._put_blob(url, payload_bytes, "private")
+        def _put(access_mode: str) -> Any:
+            return vercel_blob.put_blob(
+                pathname,
+                payload_bytes,
+                access=access_mode,
+                content_type="application/json",
+                add_random_suffix=False,
+                overwrite=True,
+                token=self.token,
+            )
 
-            if not response.ok:
-                raise StorageError(
-                    f"Falha ao gravar snapshot '{pathname}' no Vercel Blob "
-                    f"(HTTP {response.status_code}): {response.text[:300]}"
-                )
-        except requests.RequestException as exc:
+        try:
+            try:
+                uploaded = _put(self.access)
+            except Exception as first_exc:
+                msg = str(first_exc).lower()
+                if "public" in msg and self.access == "private":
+                    uploaded = _put("public")
+                elif "private" in msg and self.access == "public":
+                    uploaded = _put("private")
+                else:
+                    raise
+        except Exception as exc:
             raise StorageError(
                 f"Falha ao gravar snapshot '{pathname}' no Vercel Blob: {exc}"
             ) from exc
 
-        blob_meta = response.json()
-        blob_url = str(blob_meta.get("url") or url)
+        blob_url = str(getattr(uploaded, "url", "") or pathname)
         logger.info("Snapshot salvo no Vercel Blob: %s", blob_url)
         return blob_url
 
@@ -171,46 +152,49 @@ class VercelBlobStorage(SnapshotStorage):
         sprint_id: str | int,
         project_key: str = "DDC",
     ) -> dict[str, Any] | None:
+        from vercel.blob import sync as vercel_blob
+
         pathname = build_snapshot_pathname(sprint_id, project_key)
-        try:
-            list_resp = self.session.get(
-                VERCEL_BLOB_API_BASE,
-                params={"prefix": pathname, "limit": 10},
-                timeout=self.timeout,
+
+        def _get(access_mode: str) -> Any:
+            return vercel_blob.get_blob(
+                pathname,
+                access=access_mode,
+                token=self.token,
             )
-            if not list_resp.ok:
-                raise StorageError(
-                    f"Falha ao listar snapshots no Vercel Blob para '{pathname}' "
-                    f"(HTTP {list_resp.status_code}): {list_resp.text[:300]}"
-                )
-        except requests.RequestException as exc:
-            raise StorageError(
-                f"Falha ao listar snapshots no Vercel Blob para '{pathname}': {exc}"
-            ) from exc
-
-        blobs = list_resp.json().get("blobs") or []
-        matching = [b for b in blobs if b.get("pathname") == pathname]
-        if not matching:
-            logger.warning("Snapshot '%s' não encontrado no Vercel Blob.", pathname)
-            return None
-
-        # Seleciona o blob mais recente caso exista mais de uma versão
-        matching.sort(key=lambda b: str(b.get("uploadedAt") or ""), reverse=True)
-        download_url = matching[0].get("downloadUrl") or matching[0].get("url")
-        if not download_url:
-            return None
 
         try:
-            file_resp = self.session.get(str(download_url), timeout=self.timeout)
-            if not file_resp.ok:
-                raise StorageError(
-                    f"Falha ao baixar snapshot '{pathname}' "
-                    f"(HTTP {file_resp.status_code}): {file_resp.text[:300]}"
-                )
-            return file_resp.json()
-        except (requests.RequestException, ValueError) as exc:
+            try:
+                result = _get(self.access)
+            except Exception as first_exc:
+                msg = str(first_exc).lower()
+                if "not found" in msg or "404" in msg:
+                    logger.warning("Snapshot '%s' não encontrado no Vercel Blob.", pathname)
+                    return None
+                if "public" in msg and self.access == "private":
+                    result = _get("public")
+                elif "private" in msg and self.access == "public":
+                    result = _get("private")
+                else:
+                    raise
+
+            if result is None:
+                logger.warning("Snapshot '%s' não encontrado no Vercel Blob.", pathname)
+                return None
+
+            raw_body = getattr(result, "body", None)
+            if raw_body is None:
+                return None
+            if isinstance(raw_body, (bytes, bytearray)):
+                return json.loads(raw_body.decode("utf-8"))
+            return json.loads(str(raw_body))
+        except Exception as exc:
+            msg = str(exc).lower()
+            if "not found" in msg or "404" in msg:
+                logger.warning("Snapshot '%s' não encontrado no Vercel Blob.", pathname)
+                return None
             raise StorageError(
-                f"Falha ao baixar conteúdo do snapshot '{pathname}': {exc}"
+                f"Falha ao carregar snapshot '{pathname}' do Vercel Blob: {exc}"
             ) from exc
 
 
