@@ -33,8 +33,34 @@ def _chunk_text(text: str, max_len: int = SLACK_SECTION_CHAR_LIMIT) -> list[str]
     return chunks
 
 
+def _blocks_to_mrkdwn(blocks: list[dict[str, Any]]) -> str:
+    """Converte blocos Block Kit em texto mrkdwn único para Slack Workflow Builder."""
+    parts: list[str] = []
+    for block in blocks:
+        btype = block.get("type")
+        if btype == "divider":
+            parts.append("────────────────────────")
+        elif btype == "header":
+            text = (block.get("text") or {}).get("text") or ""
+            if text:
+                parts.append(f"*{text}*")
+        elif btype == "section":
+            text = (block.get("text") or {}).get("text") or ""
+            if text:
+                parts.append(text)
+        elif btype == "context":
+            elems = [
+                str(e.get("text") or "")
+                for e in (block.get("elements") or [])
+                if isinstance(e, dict) and e.get("text")
+            ]
+            if elems:
+                parts.append(" | ".join(elems))
+    return "\n\n".join(parts).strip()
+
+
 class SlackNotifier:
-    """Cliente de envio para Slack Incoming Webhook."""
+    """Cliente de envio para Slack Incoming Webhook ou Slack Workflow Builder."""
 
     def __init__(
         self,
@@ -46,6 +72,11 @@ class SlackNotifier:
         self.timeout = timeout
         self.session = session or requests.Session()
 
+    @property
+    def is_workflow_trigger(self) -> bool:
+        """Detecta se a URL é de um Slack Workflow Builder (hooks.slack.com/triggers/...)."""
+        return "/triggers/" in self.webhook_url
+
     def _post_blocks(
         self,
         fallback_text: str,
@@ -55,11 +86,16 @@ class SlackNotifier:
             logger.warning("SLACK_WEBHOOK_URL não configurada; envio ao Slack ignorado.")
             return {"sent": False, "reason": "SLACK_WEBHOOK_URL não configurada"}
 
-        safe_blocks = blocks[:SLACK_MAX_BLOCKS]
-        payload = {
-            "text": fallback_text,
-            "blocks": safe_blocks,
-        }
+        if self.is_workflow_trigger:
+            payload: dict[str, Any] = {
+                "message": _blocks_to_mrkdwn(blocks),
+            }
+        else:
+            safe_blocks = blocks[:SLACK_MAX_BLOCKS]
+            payload = {
+                "text": fallback_text,
+                "blocks": safe_blocks,
+            }
         try:
             response = self.session.post(
                 self.webhook_url,
@@ -71,7 +107,11 @@ class SlackNotifier:
             logger.error("Falha ao enviar notificação ao Slack: %s", exc)
             return {"sent": False, "error": str(exc)}
 
-        return {"sent": True, "status_code": response.status_code}
+        return {
+            "sent": True,
+            "mode": "workflow_trigger" if self.is_workflow_trigger else "incoming_webhook",
+            "status_code": response.status_code,
+        }
 
     def send_planning_report(
         self,
