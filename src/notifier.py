@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 import requests
@@ -31,6 +32,82 @@ def _chunk_text(text: str, max_len: int = SLACK_SECTION_CHAR_LIMIT) -> list[str]
     if remaining:
         chunks.append(remaining)
     return chunks
+
+
+SECTION_ICONS = {
+    "overview": "📌",
+    "key achievements": "🚀",
+    "key achievements expected": "🚀",
+    "major blockers & risks": "⚠️",
+    "! major blockers & risks": "⚠️",
+    "major risks": "⚠️",
+    "scope changes summary": "🔄",
+    "recommendations / next sprint focus": "🎯",
+    "recommendations / sprint focus": "🎯",
+    "references": "📚",
+}
+
+
+def markdown_to_slack_mrkdwn(text: str) -> str:
+    """Converte Markdown padrão (##, **, *, -) para Slack mrkdwn legível por humanos."""
+    if not text:
+        return ""
+
+    out_lines: list[str] = []
+    for raw_line in text.splitlines():
+        line = raw_line.rstrip()
+        stripped = line.strip()
+
+        if stripped == "---":
+            out_lines.append("────────────────────────")
+            continue
+
+        # Título principal do relatório
+        if stripped.startswith(("Sprint Planning Report:", "Sprint Review Report:")):
+            out_lines.append(f"*📋 {stripped}*")
+            continue
+
+        # Cabeçalhos ## Nível 2
+        if stripped.startswith("## "):
+            heading = stripped[3:].strip()
+            icon = SECTION_ICONS.get(heading.lower(), "▪")
+            clean_heading = heading.lstrip("! ").strip()
+            out_lines.append(f"\n*{icon} {clean_heading}*")
+            continue
+
+        # Cabeçalhos ### Nível 3
+        if stripped.startswith("### "):
+            subheading = stripped[4:].strip()
+            if subheading.startswith("[") and subheading.endswith("]"):
+                subheading = subheading[1:-1].strip()
+            out_lines.append(f"\n*▸ {subheading}*")
+            continue
+
+        # Cabeçalhos planos do Planning Report (Overview, Key Achievements Expected, Major Risks, etc.)
+        if stripped.lower() in SECTION_ICONS:
+            icon = SECTION_ICONS[stripped.lower()]
+            out_lines.append(f"\n*{icon} {stripped}*")
+            continue
+
+        # Converte **negrito** para *negrito* do Slack (antes de mexer nos bullets *)
+        converted = re.sub(r"\*\*(.+?)\*\*", r"*\1*", line)
+
+        # Sub-bullets indentados (  - ou  *) -> ◦
+        if re.match(r"^\s{2,}[-*]\s+", converted):
+            converted = re.sub(r"^\s{2,}[-*]\s+", "    ◦ ", converted)
+        # Bullets de primeiro nível (- ou *) -> •
+        elif re.match(r"^[-*]\s+", converted):
+            converted = re.sub(r"^[-*]\s+", "• ", converted)
+
+        # Destaca discretamente a linha de Links/References
+        if converted.startswith("• Links/References:"):
+            converted = converted.replace("• Links/References:", "    _Links/References:_", 1)
+        elif converted.startswith("Links/References:"):
+            converted = converted.replace("Links/References:", "_Links/References:_", 1)
+
+        out_lines.append(converted)
+
+    return "\n".join(out_lines).strip()
 
 
 def _blocks_to_mrkdwn(blocks: list[dict[str, Any]]) -> str:
@@ -183,7 +260,8 @@ class SlackNotifier:
             )
 
         blocks.append({"type": "divider"})
-        for chunk in _chunk_text(report_markdown):
+        slack_report = markdown_to_slack_mrkdwn(report_markdown)
+        for chunk in _chunk_text(slack_report):
             blocks.append(
                 {
                     "type": "section",
@@ -288,7 +366,8 @@ class SlackNotifier:
         )
 
         blocks.append({"type": "divider"})
-        for chunk in _chunk_text(report_markdown):
+        slack_report = markdown_to_slack_mrkdwn(report_markdown)
+        for chunk in _chunk_text(slack_report):
             blocks.append(
                 {
                     "type": "section",
